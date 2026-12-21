@@ -1,5 +1,6 @@
 """Spain Territorial AI Explorer — SDG 11 academic prototype."""
 from pathlib import Path
+import unicodedata
 import joblib
 import numpy as np
 import pandas as pd
@@ -32,7 +33,15 @@ st.info('**Historical backtest, not a future forecast.** The AI uses population 
 
 page=st.sidebar.radio('Explore', ['Municipality AI estimate','Compare municipalities','Territorial screening','Territorial rebalancing planner','Model evaluation','Methods and ethics'])
 valid=df.loc[(df.pop2015>0)&df.actual_growth_2015_2025_pct.notna()].copy()
-valid['choice']=valid['municipality'].fillna('Unnamed municipality')+' · '+valid['province_code'].fillna('??')+' · '+valid['ine_code']
+def search_alias(name):
+    name = str(name)
+    plain = ''.join(ch for ch in unicodedata.normalize('NFKD', name) if not unicodedata.combining(ch))
+    return f' ({plain})' if plain.lower() != name.lower() else ''
+
+valid['choice']=(valid['municipality'].fillna('Unnamed municipality')
+    +valid['municipality'].fillna('').map(search_alias)
+    +' · '+valid['province_code'].fillna('??')+' · '+valid['ine_code'])
+valid=valid.sort_values(['municipality','ine_code'])
 
 if page=='Municipality AI estimate':
     st.header('Municipality AI estimate')
@@ -60,8 +69,11 @@ elif page=='Compare municipalities':
     if options:
         chosen=valid[valid.choice.isin(options)].copy()
         chosen['AI-estimated growth (%)']=[predict_for_row(r,artifact) for _,r in chosen.iterrows()]
-        st.dataframe(chosen[['municipality','province_code','pop2015','pop2025','actual_growth_2015_2025_pct','AI-estimated growth (%)','rent_2024_eur_m2','industry_share_2025']].rename(columns={'actual_growth_2015_2025_pct':'Observed growth (%)'}),hide_index=True,use_container_width=True)
-        st.bar_chart(chosen.set_index('municipality')[['Observed growth (%)','AI-estimated growth (%)']])
+        comparison = chosen[['choice','municipality','province_code','pop2015','pop2025','actual_growth_2015_2025_pct','AI-estimated growth (%)','rent_2024_eur_m2','industry_share_2025']].rename(columns={'actual_growth_2015_2025_pct':'Observed growth (%)'})
+        st.dataframe(comparison.drop(columns=['choice']),hide_index=True,use_container_width=True)
+        # Plot the renamed display columns, not the original dataframe.
+        # The unique choice identifier avoids merging municipalities with identical names.
+        st.bar_chart(comparison.set_index('choice')[['Observed growth (%)','AI-estimated growth (%)']])
 
 elif page=='Territorial screening':
     st.header('Exploratory territorial screening')
@@ -78,6 +90,7 @@ elif page=='Territorial screening':
 elif page=='Territorial rebalancing planner':
     st.header('Territorial rebalancing planner — exploratory decision support')
     st.info('This module ranks places for **further investigation**, not for automatic public investment. It uses a transparent multi-criteria score, not a trained causal AI model. Connectivity, housing supply, wages, project costs and actual job creation are not yet measured.')
+    st.caption(f'Coverage note: rental data are missing for {df.rent_2024_eur_m2.isna().sum():,} of {len(df):,} municipalities ({df.rent_2024_eur_m2.isna().mean():.1%}); these municipalities cannot enter rent-filtered rankings.')
     st.subheader('1. National territorial patterns')
     province = df.groupby('province',dropna=True).agg(population_2015=('pop2015','sum'),population_2025=('pop2025','sum'),municipalities=('ine_code','count'),median_rent=('rent_2024_eur_m2','median')).reset_index()
     province=province.loc[province.population_2015>0].copy()
@@ -117,6 +130,11 @@ elif page=='Territorial rebalancing planner':
             st.dataframe(display.rename(columns={'municipality':'Municipality','province':'Province','ine_code':'INE code','pop2025':'Population 2025','rent_2024_eur_m2':'Rent 2024 EUR/m²','industry_share_2025':'Industry share 2025 (%)','actual_growth_2015_2025_pct':'Observed growth 2015–2025 (%)','exploration_score':'Exploration score /100'}),hide_index=True,use_container_width=True)
             st.download_button('Download ranked candidate list',candidate.to_csv(index=False).encode('utf-8'),file_name='exploratory_territorial_candidates.csv',mime='text/csv')
             st.caption('Scores are weighted percentiles within the current filtered list; changing filters changes the ranking. Higher scores do not establish that investment will work. Missing rental/industry values are excluded and may create selection bias.')
+            chosen_candidate=st.selectbox('Inspect one candidate and its evidence',candidate['ine_code'].tolist(),format_func=lambda code: str(candidate.loc[candidate.ine_code==code,'municipality'].iloc[0])+' · '+str(code))
+            inspected=candidate.loc[candidate.ine_code==chosen_candidate].iloc[0]
+            st.markdown(f"**{inspected['municipality']} — exploratory profile** · Score {inspected['exploration_score']:.1f}/100")
+            st.write(f"Rent: {inspected['rent_2024_eur_m2']:.2f} EUR/m²; industrial workers: {inspected['industry_share_2025']:.1f}%; observed population change 2015–2025: {inspected['actual_growth_2015_2025_pct']:.1f}%. The score compares this municipality only with currently filtered candidates.")
+            st.caption('Before any real recommendation: verify local housing supply, commuting times, employment demand, services, investment costs and stakeholder feedback.')
     st.subheader('3. Intervention pathways to investigate')
     focus=st.selectbox('Choose planning priority',['Housing pressure','Connectivity','Economic decentralization'])
     ideas={
